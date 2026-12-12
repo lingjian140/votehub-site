@@ -3,7 +3,7 @@
 set -e
 
 SDK=${ANDROID_SDK_ROOT:-/opt/android-sdk}
-BT=$SDK/build-tools/34.0.0
+BT=$SDK/build-tools/35.0.0
 PLATFORM=$SDK/platforms/android-34/android.jar
 ROOT=$(cd "$(dirname "$0")" && pwd)
 SRC=$(realpath "${1:-"$ROOT/../src"}")
@@ -26,10 +26,9 @@ if [ ! -f "$ROOT/libs/luaj-jse.jar" ]; then
         https://repo1.maven.org/maven2/org/luaj/luaj-jse/3.0.1/luaj-jse-3.0.1.jar
 fi
 mkdir -p "$WORK/classes"
-javac -source 8 -target 8 -nowarn \
+javac --release 8 -nowarn -g:none -XDstringConcat=inline \
     -encoding UTF-8 \
-    -bootclasspath "$PLATFORM" \
-    -classpath "$ROOT/libs/luaj-jse.jar" \
+    -classpath "$PLATFORM:$ROOT/libs/luaj-jse.jar" \
     -d "$WORK/classes" \
     $(find "$ROOT/src" -name '*.java') 2>&1 | grep -v "bootstrap class path" || true
 
