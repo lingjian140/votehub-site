@@ -3,5 +3,6 @@ dist/
 *.apk
 *.dex
 *.jar
+*.keystore
 __pycache__/
 .DS_Store
