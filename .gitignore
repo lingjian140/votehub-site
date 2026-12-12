@@ -1,0 +1,7 @@
+build/
+dist/
+*.apk
+*.dex
+*.jar
+__pycache__/
+.DS_Store
