@@ -371,9 +371,24 @@ def 输出(tokens, 串密钥):
     return "".join(出)
 
 
+def ASCII化(tokens):
+    """LuaJ 只认 ASCII 标识符，中文名统一换成短名（顺带也是混淆）"""
+    池 = {}
+    出 = []
+    for 类, 值 in tokens:
+        if 类 == "name" and any(ord(ch) > 127 for ch in 值):
+            if 值 not in 池:
+                池[值] = "_0x%x" % random.randint(0x1000, 0xffffff)
+            出.append((类, 池[值]))
+        else:
+            出.append((类, 值))
+    return 出
+
+
 def 混淆(src, 串密钥):
     tokens = 词法(src)
     tokens = 重命名(tokens)
+    tokens = ASCII化(tokens)
     return 输出(tokens, 串密钥)
 
 
@@ -412,140 +427,141 @@ def 随机名():
 
 # ---------------------------------------------------------------- 引导器
 
-引导器模板 = r"""-- 别改，改了跑不起来
-local 配置 = {
-    入口 = "@@入口@@",
-    包名 = "@@包名@@",
-    反调试 = @@反调试@@,
-    串密钥 = "@@串密钥@@",
-    AES密钥 = { @@AES分片@@ },
-    模块 = {
+引导器模板 = r"""-- runtime bootstrap, do not edit
+local CFG = {
+    entry = "@@入口@@",
+    pkg = "@@包名@@",
+    antidebug = @@反调试@@,
+    skey = "@@串密钥@@",
+    aes = { @@AES分片@@ },
+    modules = {
 @@模块清单@@
     },
 }
 
-local function 异或(a, b)
-    local 结果, 位 = 0, 1
+local function xor8(a, b)
+    local r, bitv = 0, 1
     for _ = 1, 8 do
         local x, y = a % 2, b % 2
-        if x ~= y then 结果 = 结果 + 位 end
-        a, b, 位 = math.floor(a / 2), math.floor(b / 2), 位 * 2
+        if x ~= y then r = r + bitv end
+        a, b, bitv = math.floor(a / 2), math.floor(b / 2), bitv * 2
     end
-    return 结果
+    return r
 end
 
-local function 致命()
+local function die()
     if activity then pcall(function() activity.finish() end) end
     os.exit()
 end
 
-if 配置.反调试 then
-    local ok, 调试 = pcall(luajava.bindClass, "android.os.Debug")
-    if ok and 调试 then
-        local 命中 = false
-        pcall(function() if 调试.isDebuggerConnected() then 命中 = true end end)
-        pcall(function() if 调试.waitingForDebugger() then 命中 = true end end)
-        if 命中 then 致命() end
+if CFG.antidebug then
+    local ok, dbg = pcall(luajava.bindClass, "android.os.Debug")
+    if ok and dbg then
+        local hit = false
+        pcall(function() if dbg.isDebuggerConnected() then hit = true end end)
+        pcall(function() if dbg.waitingForDebugger() then hit = true end end)
+        if hit then die() end
     end
 end
 
-if 配置.包名 ~= "" and activity then
-    if activity.getPackageName() ~= 配置.包名 then 致命() end
+if CFG.pkg ~= "" and activity then
+    if activity.getPackageName() ~= CFG.pkg then die() end
 end
 
-local 密钥 = {}
-for i = 1, #配置.AES密钥 do
-    local 片 = 配置.AES密钥[i]
-    for k = 1, #片 do 密钥[#密钥 + 1] = string.char(异或(片[k], 165)) end
+local keyBuf = {}
+for i = 1, #CFG.aes do
+    local shard = CFG.aes[i]
+    for k = 1, #shard do keyBuf[#keyBuf + 1] = string.char(xor8(shard[k], 165)) end
 end
-local 密钥串 = table.concat(密钥)
+local keyStr = table.concat(keyBuf)
 
 local Cipher = luajava.bindClass("javax.crypto.Cipher")
 local SecretKeySpec = luajava.bindClass("javax.crypto.spec.SecretKeySpec")
 local IvParameterSpec = luajava.bindClass("javax.crypto.spec.IvParameterSpec")
 local Arrays = luajava.bindClass("java.util.Arrays")
 local MessageDigest = luajava.bindClass("java.security.MessageDigest")
-local ByteArrayOutputStream = luajava.bindClass("java.io.ByteArrayOutputStream")
 
-local function 读资源(名)
-    local 流 = activity.getAssets().open(名)
-    local 输出 = luajava.newInstance("java.io.ByteArrayOutputStream")
-    local 缓冲 = luajava.newArray("byte", 8192)
+local function readAsset(name)
+    local s = activity.getAssets().open(name)
+    local out = luajava.newInstance("java.io.ByteArrayOutputStream")
+    local buf = luajava.newArray("byte", 8192)
     while true do
-        local 读 = 流.read(缓冲)
-        if 读 <= 0 then break end
-        输出.write(缓冲, 0, 读)
+        local n = s.read(buf)
+        if n <= 0 then break end
+        out.write(buf, 0, n)
     end
-    流.close()
-    return 输出.toByteArray()
+    s.close()
+    return out.toByteArray()
 end
 
-local function 摘要(字节)
-    local 摘 = MessageDigest.getInstance("SHA-256").digest(字节)
-    local 出 = {}
-    for i = 1, #摘 do 出[i] = string.format("%02x", 摘[i] % 256) end
-    return table.concat(出)
+local function sha256hex(bytes)
+    local d = MessageDigest.getInstance("SHA-256").digest(bytes)
+    local out = {}
+    for i = 1, #d do out[i] = string.format("%02x", d[i] % 256) end
+    return table.concat(out)
 end
 
-local function 取载荷(项)
-    local 原始 = 读资源(项.文件)
-    if 摘要(原始):sub(1, 12) ~= 项.校验 then return nil end
-    local 整体 = Arrays.copyOfRange(原始, @@头长@@, #原始)
-    local iv = Arrays.copyOfRange(整体, 0, 16)
-    local 密文 = Arrays.copyOfRange(整体, 16, #整体)
-    local 解 = Cipher.getInstance("AES/CBC/PKCS5Padding")
-    解.init(Cipher.DECRYPT_MODE, SecretKeySpec(密钥串, "AES"), IvParameterSpec(iv))
-    local 明文 = 解.doFinal(密文)
-    return luajava.newInstance("java.lang.String", 明文, "UTF-8")
+local function loadPart(part)
+    local raw = readAsset(part.file)
+    if sha256hex(raw):sub(1, 12) ~= part.sum then return nil end
+    local all = Arrays.copyOfRange(raw, @@头长@@, #raw)
+    local iv = Arrays.copyOfRange(all, 0, 16)
+    local body = Arrays.copyOfRange(all, 16, #all)
+    local c = Cipher.getInstance("AES/CBC/PKCS5Padding")
+    c.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyStr, "AES"), IvParameterSpec(iv))
+    local plain = c.doFinal(body)
+    return luajava.newInstance("java.lang.String", plain, "UTF-8")
 end
 
-local 串密钥字节 = {}
-for i = 1, #配置.串密钥, 2 do
-    串密钥字节[#串密钥字节 + 1] = tonumber(string.sub(配置.串密钥, i, i + 1), 16)
+local sKey = {}
+for i = 1, #CFG.skey, 2 do
+    sKey[#sKey + 1] = tonumber(string.sub(CFG.skey, i, i + 1), 16)
 end
 
-function _G.__S(十六进制串)
-    local 出 = {}
-    local 键长 = #串密钥字节
-    for i = 1, #十六进制串, 2 do
-        local 位 = math.floor(i / 2)
-        local b = tonumber(string.sub(十六进制串, i, i + 1), 16)
-        出[#出 + 1] = string.char(异或(b, 串密钥字节[位 % 键长 + 1]))
+function _G.__S(hex)
+    local out = {}
+    local kl = #sKey
+    for i = 1, #hex, 2 do
+        local pos = math.floor(i / 2)
+        local b = tonumber(string.sub(hex, i, i + 1), 16)
+        out[#out + 1] = string.char(xor8(b, sKey[pos % kl + 1]))
     end
-    return table.concat(出)
+    return table.concat(out)
 end
 
-for i = 1, #配置.模块 do
-    local 项 = 配置.模块[i]
-    local 片们 = {}
-    local 完整 = true
-    for k = 1, #项.片 do
-        local 成, 文 = pcall(取载荷, 项.片[k])
-        if not 成 or not 文 then 完整 = false break end
-        片们[k] = 文
+local compile = loadstring or load
+
+for i = 1, #CFG.modules do
+    local item = CFG.modules[i]
+    local parts = {}
+    local okAll = true
+    for k = 1, #item.parts do
+        local ok, txt = pcall(loadPart, item.parts[k])
+        if not ok or not txt then okAll = false break end
+        parts[k] = txt
     end
-    if 完整 then
-        local 源码 = table.concat(片们)
-        local 块 = loadstring(源码, "@" .. 项.名 .. ".lua")
-        if 块 then package.preload[项.名] = 块 end
+    if okAll then
+        local src = table.concat(parts)
+        local chunk = compile(src, "@" .. item.name .. ".lua")
+        if chunk then package.preload[item.name] = chunk end
     end
 end
 
-local 原require = require
-function require(名)
-    local 预 = package.preload[名]
-    if 预 then
-        if package.loaded[名] ~= nil then return package.loaded[名] end
-        local 值 = 预(名)
-        if 值 ~= nil then package.loaded[名] = 值 end
-        return package.loaded[名]
+local rawRequire = require
+function require(name)
+    local pre = package.preload[name]
+    if pre then
+        if package.loaded[name] ~= nil then return package.loaded[name] end
+        local v = pre(name)
+        if v ~= nil then package.loaded[name] = v end
+        return package.loaded[name]
     end
-    return 原require(名)
+    return rawRequire(name)
 end
 
-local 入口块 = package.preload[配置.入口]
-if not 入口块 then 致命() end
-入口块()
+local entry = package.preload[CFG.entry]
+if not entry then die() end
+entry()
 """
 
 
@@ -556,8 +572,8 @@ def 生成引导器(入口, 包名, 反调试, 串密钥, aes密钥, 模块表):
         分片.append("{" + ",".join(str(b ^ 0xA5) for b in aes密钥[i:i + 每片]) + "}")
     行们 = []
     for 项 in 模块表:
-        片文 = ", ".join('{ 文件 = "%s", 校验 = "%s" }' % (f, c) for f, c in 项["片"])
-        行们.append('        { 名 = "%s", 片 = { %s } },' % (项["名"], 片文))
+        片文 = ", ".join('{ file = "%s", sum = "%s" }' % (f, c) for f, c in 项["片"])
+        行们.append('        { name = "%s", parts = { %s } },' % (项["名"], 片文))
     清单 = "\n".join(行们)
     return (引导器模板
             .replace("@@入口@@", 入口)

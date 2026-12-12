@@ -1,33 +1,65 @@
 package com.andlua.pro;
 
 import android.app.Activity;
+import android.graphics.Color;
 import android.os.Bundle;
+import android.util.TypedValue;
+import android.view.ViewGroup;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import org.luaj.vm2.Globals;
+import org.luaj.vm2.LuaError;
 import org.luaj.vm2.lib.jse.CoerceJavaToLua;
 import org.luaj.vm2.lib.jse.JsePlatform;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 
-/**
- * 最小 AndLua 运行时：LuaJ + Android 类包装
- * 启动流程：boot.lua 注册控件构造器 -> main.lua 解密执行真实业务代码
- */
 public class MainActivity extends Activity {
+
+    private Globals g;
+    private String stage = "init";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         try {
-            Globals g = JsePlatform.standardGlobals();
+            stage = "globals";
+            g = JsePlatform.standardGlobals();
             g.set("activity", CoerceJavaToLua.coerce(this));
             g.set("this", CoerceJavaToLua.coerce(this));
+
+            stage = "boot.lua";
             g.load(readText("boot.lua"), "@boot.lua").call();
+
+            stage = "main.lua";
             g.load(readText("main.lua"), "@main.lua").call();
+
+            stage = "done";
         } catch (Throwable t) {
-            t.printStackTrace();
+            showError(t);
         }
+    }
+
+    private void showError(Throwable t) {
+        StringWriter sw = new StringWriter();
+        t.printStackTrace(new PrintWriter(sw));
+        String msg = "[" + stage + "]\n" + sw.toString();
+
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(Color.BLACK);
+        TextView tv = new TextView(this);
+        tv.setText(msg);
+        tv.setTextColor(0xFFFF6666);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tv.setPadding(32, 96, 32, 32);
+        sv.addView(tv, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        setContentView(sv);
     }
 
     private String readText(String name) throws Exception {

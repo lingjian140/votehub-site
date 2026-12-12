@@ -1,10 +1,10 @@
--- 最小 AndLua 兼容层：类名全局 + 可调用构造 + 静态成员/嵌套类转发
-local 类表 = {
+-- AndLua-compatible shim: class globals + callable constructors + nested classes
+local PKGS = {
     ["android.widget"] = {
         "TextView", "LinearLayout", "FrameLayout", "RelativeLayout", "ImageView",
         "Button", "EditText", "ScrollView", "HorizontalScrollView", "ProgressBar",
         "CheckBox", "RadioButton", "Switch", "ListView", "GridView", "GridLayout",
-        "ImageButton", "Space", "Toast", "LinearLayout$LayoutParams",
+        "ImageButton", "Space", "Toast",
     },
     ["android.view"] = {
         "View", "ViewGroup", "Gravity", "MotionEvent", "LayoutInflater",
@@ -26,43 +26,43 @@ local 类表 = {
     ["android.app"] = {"Activity", "Dialog", "AlertDialog"},
 }
 
-local function 简单名(全名)
-    return 全名:match("([%w_]+)$")
+local function shortName(full)
+    return full:match("([%w_]+)$")
 end
 
-local function 包装(全名)
-    local 真 = luajava.bindClass(全名)
-    local 表 = {}
-    setmetatable(表, {
-        __index = function(_, 键)
-            local ok, 值 = pcall(function() return 真[键] end)
-            if ok and 值 ~= nil then return 值 end
-            local ok2, 嵌套 = pcall(luajava.bindClass, 全名 .. "$" .. 键)
-            if ok2 and 嵌套 then return 包装(全名 .. "$" .. 键) end
+local function wrap(full)
+    local real = luajava.bindClass(full)
+    local t = {}
+    setmetatable(t, {
+        __index = function(_, k)
+            local ok, v = pcall(function() return real[k] end)
+            if ok and v ~= nil then return v end
+            local ok2, nest = pcall(luajava.bindClass, full .. "$" .. k)
+            if ok2 and nest then return wrap(full .. "$" .. k) end
             return nil
         end,
         __call = function(_, ...)
-            return luajava.newInstance(全名, ...)
+            return luajava.newInstance(full, ...)
         end,
     })
-    return 表
+    return t
 end
 
-_G.__wrap = 包装
+_G.__wrap = wrap
 
-function import(名)
-    if 名:sub(-2) == ".*" then
-        local 包 = 名:sub(1, -3)
-        for _, 类 in ipairs(类表[包] or {}) do
-            _G[简单名(类)] = 包装(包 .. "." .. 类)
+function import(name)
+    if name:sub(-2) == ".*" then
+        local pkg = name:sub(1, -3)
+        for _, cls in ipairs(PKGS[pkg] or {}) do
+            _G[shortName(cls)] = wrap(pkg .. "." .. cls)
         end
     else
-        _G[简单名(名)] = 包装(名)
+        _G[shortName(name)] = wrap(name)
     end
 end
 
-for 包, 列表 in pairs(类表) do
-    for _, 类 in ipairs(列表) do
-        _G[简单名(类)] = 包装(包 .. "." .. 类)
+for pkg, list in pairs(PKGS) do
+    for _, cls in ipairs(list) do
+        _G[shortName(cls)] = wrap(pkg .. "." .. cls)
     end
 end
